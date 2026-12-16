@@ -10,10 +10,12 @@ if existingGui then
 	existingGui:Destroy()
 end
 
+-- ตั้งค่าหลัก (ปรับระยะรอบตัวได้ตรงนี้)
 local magnetEnabled = false
 local isMinimized = false
-local pullRadius = 180
-local maxPerStep = 80
+local scanRadius = 45      -- ระยะรอบตัวที่เช็ก (studs) ลองเริ่มที่ 30-60 ก่อน
+local pullOffset = Vector3.new(0, -1.5, 0) -- ดึงมาไว้ระดับลำตัว/เท้า ไม่ให้ทับหัว
+local maxPerTick = 20      -- จำกัดจำนวนชิ้นต่อรอบ กันตัวละครกระตุก
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "OrbMagnetUI"
@@ -72,6 +74,7 @@ closeBtn.LayoutOrder = 3
 closeBtn.Parent = mainFrame
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
+-- ลากหน้าต่าง
 local dragging, dragInput, dragStart, startPos
 local function hookDrag(obj)
 	obj.InputBegan:Connect(function(input)
@@ -139,31 +142,30 @@ local function getTargetPart(item)
 	return nil
 end
 
-local elapsedAccum = 0
+local accum = 0
 local heartbeatConn
 heartbeatConn = RunService.Heartbeat:Connect(function(dt)
 	if not magnetEnabled then return end
-	elapsedAccum += dt
-	if elapsedAccum < 0.06 then return end
-	elapsedAccum = 0
+	accum += dt
+	if accum < 0.1 then return end
+	accum = 0
 
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local orbsFolder = workspace:FindFirstChild("Orbs")
 	if not root or not orbsFolder then return end
 
-	local rootCF = root.CFrame
-	local rootPos = rootCF.Position
-	local movedCount = 0
+	local targetPos = root.Position + pullOffset
+	local count = 0
 
 	for _, child in ipairs(orbsFolder:GetChildren()) do
 		local part = getTargetPart(child)
 		if part then
-			local dist = (part.Position - rootPos).Magnitude
-			if dist <= pullRadius then
-				part.CFrame = rootCF
-				movedCount += 1
-				if movedCount >= maxPerStep then
+			local dist = (part.Position - root.Position).Magnitude
+			if dist <= scanRadius then
+				part.CFrame = CFrame.new(targetPos)
+				count += 1
+				if count >= maxPerTick then
 					break
 				end
 			end
