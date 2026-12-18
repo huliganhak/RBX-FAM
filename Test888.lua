@@ -7,9 +7,21 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local existingGui = playerGui:FindFirstChild("Farm3ToggleUI")
-if existingGui then
-	existingGui:Destroy()
+-- ปิด/ล้างเวอร์ชันเก่าที่เคยรันไว้ก่อน
+local env = (type(getgenv) == "function" and getgenv()) or shared
+env.Farm3Cleanup = env.Farm3Cleanup or {}
+if type(env.Farm3Cleanup.stop) == "function" then
+	pcall(env.Farm3Cleanup.stop)
+end
+
+local running = true
+local connections = {}
+
+local function trackConn(conn)
+	if conn then
+		table.insert(connections, conn)
+	end
+	return conn
 end
 
 -- สถานะ Toggle แยกกัน
@@ -17,6 +29,43 @@ local orbEnabled = false
 local attackEnabled = false
 local evoLoopEnabled = false
 local isMinimized = false
+local cleaningUp = false
+
+local screenGui
+local heartbeatConn
+
+local function stopAll()
+	if cleaningUp then return end
+	cleaningUp = true
+	running = false
+	orbEnabled = false
+	attackEnabled = false
+	evoLoopEnabled = false
+
+	if heartbeatConn and heartbeatConn.Connected then
+		heartbeatConn:Disconnect()
+		heartbeatConn = nil
+	end
+
+	for i = #connections, 1, -1 do
+		local conn = connections[i]
+		if conn and conn.Connected then
+			conn:Disconnect()
+		end
+		connections[i] = nil
+	end
+
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+	end
+
+	local existingGui = playerGui:FindFirstChild("Farm3ToggleUI")
+	if existingGui then
+		existingGui:Destroy()
+	end
+end
+
+env.Farm3Cleanup.stop = stopAll
 
 -- ตั้งค่าการทำงาน
 local scanRadius = 45
@@ -30,10 +79,14 @@ local evoCheckInterval = 5.0
 local evoBusy = false
 local evoPayload = "\001\005Evolve"
 
-local screenGui = Instance.new("ScreenGui")
+screenGui = Instance.new("ScreenGui")
 screenGui.Name = "Farm3ToggleUI"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
+
+trackConn(screenGui.Destroying:Connect(function()
+	stopAll()
+end))
 
 local expandedWidth = 374
 local mainFrame = Instance.new("Frame")
@@ -97,7 +150,8 @@ end
 -- ลากหน้าต่าง
 local dragging, dragInput, dragStart, startPos
 local function hookDrag(obj)
-	obj.InputBegan:Connect(function(input)
+	trackConn(obj.InputBegan:Connect(function(input)
+		if not running then return end
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
@@ -108,22 +162,24 @@ local function hookDrag(obj)
 				end
 			end)
 		end
-	end)
-	obj.InputChanged:Connect(function(input)
+	end))
+	trackConn(obj.InputChanged:Connect(function(input)
+		if not running then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			dragInput = input
 		end
-	end)
+	end))
 end
 hookDrag(mainFrame)
 hookDrag(minBtn)
 
-UserInputService.InputChanged:Connect(function(input)
+trackConn(UserInputService.InputChanged:Connect(function(input)
+	if not running then return end
 	if input == dragInput and dragging then
 		local delta = input.Position - dragStart
 		mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 	end
-end)
+end))
 
 -- 1. Orb Magnet Loop
 local function getTargetPart(item)
@@ -136,9 +192,8 @@ local function getTargetPart(item)
 end
 
 local accum = 0
-local heartbeatConn
-heartbeatConn = RunService.Heartbeat:Connect(function(dt)
-	if not orbEnabled then return end
+heartbeatConn = trackConn(RunService.Heartbeat:Connect(function(dt)
+	if not running or not orbEnabled then return end
 	accum += dt
 	if accum < 0.1 then return end
 	accum = 0
@@ -164,7 +219,7 @@ heartbeatConn = RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 	end
-end)
+end))
 
 -- 2. Attack (กด E) Loop
 local function tapKeyE()
@@ -178,7 +233,7 @@ end
 local function attackLoop()
 	if attackBusy then return end
 	attackBusy = true
-	while attackEnabled and screenGui.Parent do
+	while running and attackEnabled and screenGui.Parent do
 		tapKeyE()
 		task.wait(attackCooldown)
 	end
@@ -203,7 +258,7 @@ end
 local function evoCheckLoop()
 	if evoBusy then return end
 	evoBusy = true
-	while evoLoopEnabled and screenGui.Parent do
+	while running and evoLoopEnabled and screenGui.Parent do
 		if canTryEvolve() then
 			local reliable = getReliableRemote()
 			if reliable then
@@ -218,31 +273,31 @@ local function evoCheckLoop()
 end
 
 -- Events ปุ่ม
-orbBtn.MouseButton1Click:Connect(function()
+trackConn(orbBtn.MouseButton1Click:Connect(function()
 	orbEnabled = not orbEnabled
 	paintToggle(orbBtn, orbEnabled, "Orb: ON", "Orb: OFF")
 	refreshMinColor()
-end)
+end))
 
-attackBtn.MouseButton1Click:Connect(function()
+trackConn(attackBtn.MouseButton1Click:Connect(function()
 	attackEnabled = not attackEnabled
 	paintToggle(attackBtn, attackEnabled, "Atk(E): ON", "Atk(E): OFF")
 	if attackEnabled then
 		task.spawn(attackLoop)
 	end
 	refreshMinColor()
-end)
+end))
 
-evoBtn.MouseButton1Click:Connect(function()
+trackConn(evoBtn.MouseButton1Click:Connect(function()
 	evoLoopEnabled = not evoLoopEnabled
 	paintToggle(evoBtn, evoLoopEnabled, "Evo: ON", "Evo: OFF")
 	if evoLoopEnabled then
 		task.spawn(evoCheckLoop)
 	end
 	refreshMinColor()
-end)
+end))
 
-minBtn.MouseButton1Click:Connect(function()
+trackConn(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	orbBtn.Visible = not isMinimized
 	attackBtn.Visible = not isMinimized
@@ -258,15 +313,8 @@ minBtn.MouseButton1Click:Connect(function()
 		minBtn.Text = "–"
 		minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
 	end
-end)
+end))
 
-closeBtn.MouseButton1Click:Connect(function()
-	orbEnabled = false
-	attackEnabled = false
-	evoLoopEnabled = false
-	if heartbeatConn then
-		heartbeatConn:Disconnect()
-		heartbeatConn = nil
-	end
-	screenGui:Destroy()
-end)
+trackConn(closeBtn.MouseButton1Click:Connect(function()
+	stopAll()
+end))
