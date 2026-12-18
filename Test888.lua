@@ -72,10 +72,10 @@ local scanRadius = 45
 local pullOffset = Vector3.new(0, -1.5, 0)
 local maxPerTick = 20
 
-local attackCooldown = 1.2
+local attackCooldown = 0.2
 local attackBusy = false
 
-local evoCheckInterval = 5.0
+local evoCheckInterval = 0.2
 local evoBusy = false
 local evoPayload = "\001\005Evolve"
 
