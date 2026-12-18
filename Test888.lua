@@ -1,30 +1,35 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local existingGui = playerGui:FindFirstChild("OrbMagnetUI")
+local existingGui = playerGui:FindFirstChild("FarmCompactUI")
 if existingGui then
 	existingGui:Destroy()
 end
 
--- ตั้งค่าหลัก (ปรับระยะรอบตัวได้ตรงนี้)
+-- ตั้งค่า
 local magnetEnabled = false
+local autoEEnabled = false
 local isMinimized = false
-local scanRadius = 45      -- ระยะรอบตัวที่เช็ก (studs) ลองเริ่มที่ 30-60 ก่อน
-local pullOffset = Vector3.new(0, -1.5, 0) -- ดึงมาไว้ระดับลำตัว/เท้า ไม่ให้ทับหัว
-local maxPerTick = 20      -- จำกัดจำนวนชิ้นต่อรอบ กันตัวละครกระตุก
+
+local scanRadius = 45
+local pullOffset = Vector3.new(0, -1.5, 0)
+local maxPerTick = 20
+local eCooldown = 1.2
+local eBusy = false
 
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "OrbMagnetUI"
+screenGui.Name = "FarmCompactUI"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 196, 0, 42)
-mainFrame.Position = UDim2.new(0.5, -98, 0.16, 0)
+mainFrame.Size = UDim2.new(0, 294, 0, 42)
+mainFrame.Position = UDim2.new(0.5, -147, 0.16, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -41,38 +46,25 @@ layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 layout.VerticalAlignment = Enum.VerticalAlignment.Center
 layout.Padding = UDim.new(0, 6)
 
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(0, 114, 0, 28)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-toggleBtn.Text = "Orb: OFF"
-toggleBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
-toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 13
-toggleBtn.LayoutOrder = 1
-toggleBtn.Parent = mainFrame
-Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+local function makeBtn(text, width, bgColor, order)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0, width, 0, 28)
+	btn.BackgroundColor3 = bgColor
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(230, 230, 235)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.LayoutOrder = order
+	btn.Parent = mainFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	return btn
+end
 
-local minBtn = Instance.new("TextButton")
-minBtn.Size = UDim2.new(0, 28, 0, 28)
-minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-minBtn.Text = "–"
-minBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
-minBtn.Font = Enum.Font.GothamBold
+local orbBtn = makeBtn("Orb: OFF", 92, Color3.fromRGB(45, 45, 52), 1)
+local evolveBtn = makeBtn("Evolve: OFF", 104, Color3.fromRGB(45, 45, 52), 2)
+local minBtn = makeBtn("–", 28, Color3.fromRGB(45, 45, 52), 3)
 minBtn.TextSize = 15
-minBtn.LayoutOrder = 2
-minBtn.Parent = mainFrame
-Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
-
-local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 28, 0, 28)
-closeBtn.BackgroundColor3 = Color3.fromRGB(190, 50, 50)
-closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.TextSize = 13
-closeBtn.LayoutOrder = 3
-closeBtn.Parent = mainFrame
-Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+local closeBtn = makeBtn("X", 28, Color3.fromRGB(190, 50, 50), 4)
 
 -- ลากหน้าต่าง
 local dragging, dragInput, dragStart, startPos
@@ -105,29 +97,70 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 end)
 
-toggleBtn.MouseButton1Click:Connect(function()
+local function refreshMinColor()
+	if not isMinimized then return end
+	local anyOn = magnetEnabled or autoEEnabled
+	minBtn.BackgroundColor3 = anyOn and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(45, 45, 52)
+end
+
+local function tapKeyE()
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(0.08)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+	end)
+end
+
+local function evolveLoop()
+	if eBusy then return end
+	eBusy = true
+	while autoEEnabled and screenGui.Parent do
+		tapKeyE()
+		task.wait(eCooldown)
+	end
+	eBusy = false
+end
+
+orbBtn.MouseButton1Click:Connect(function()
 	magnetEnabled = not magnetEnabled
 	if magnetEnabled then
-		toggleBtn.Text = "Orb: ON"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-		toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		orbBtn.Text = "Orb: ON"
+		orbBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
+		orbBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	else
-		toggleBtn.Text = "Orb: OFF"
-		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-		toggleBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+		orbBtn.Text = "Orb: OFF"
+		orbBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+		orbBtn.TextColor3 = Color3.fromRGB(230, 230, 235)
 	end
+	refreshMinColor()
+end)
+
+evolveBtn.MouseButton1Click:Connect(function()
+	autoEEnabled = not autoEEnabled
+	if autoEEnabled then
+		evolveBtn.Text = "Evolve: ON"
+		evolveBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
+		evolveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		task.spawn(evolveLoop)
+	else
+		evolveBtn.Text = "Evolve: OFF"
+		evolveBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+		evolveBtn.TextColor3 = Color3.fromRGB(230, 230, 235)
+	end
+	refreshMinColor()
 end)
 
 minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
-	toggleBtn.Visible = not isMinimized
+	orbBtn.Visible = not isMinimized
+	evolveBtn.Visible = not isMinimized
 	closeBtn.Visible = not isMinimized
 	if isMinimized then
 		mainFrame.Size = UDim2.new(0, 42, 0, 42)
 		minBtn.Text = "+"
-		minBtn.BackgroundColor3 = magnetEnabled and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(45, 45, 52)
+		refreshMinColor()
 	else
-		mainFrame.Size = UDim2.new(0, 196, 0, 42)
+		mainFrame.Size = UDim2.new(0, 294, 0, 42)
 		minBtn.Text = "–"
 		minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
 	end
@@ -175,6 +208,7 @@ end)
 
 closeBtn.MouseButton1Click:Connect(function()
 	magnetEnabled = false
+	autoEEnabled = false
 	if heartbeatConn then
 		heartbeatConn:Disconnect()
 		heartbeatConn = nil
