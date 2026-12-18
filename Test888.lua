@@ -1,29 +1,44 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local existingGui = playerGui:FindFirstChild("OrbToggleUI")
+local existingGui = playerGui:FindFirstChild("Farm3ToggleUI")
 if existingGui then
 	existingGui:Destroy()
 end
 
-local magnetEnabled = false
+-- สถานะ Toggle แยกกัน
+local orbEnabled = false
+local attackEnabled = false
+local evoLoopEnabled = false
 local isMinimized = false
+
+-- ตั้งค่าการทำงาน
 local scanRadius = 45
 local pullOffset = Vector3.new(0, -1.5, 0)
 local maxPerTick = 20
 
+local attackCooldown = 1.2
+local attackBusy = false
+
+local evoCheckInterval = 5.0
+local evoBusy = false
+local evoPayload = "\001\005Evolve"
+
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "OrbToggleUI"
+screenGui.Name = "Farm3ToggleUI"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 
+local expandedWidth = 374
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 184, 0, 42)
-mainFrame.Position = UDim2.new(0.5, -192, 0.16, 0)
+mainFrame.Size = UDim2.new(0, expandedWidth, 0, 42)
+mainFrame.Position = UDim2.new(0.5, -math.floor(expandedWidth / 2), 0.16, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -54,11 +69,32 @@ local function makeBtn(text, width, bgColor, order)
 	return btn
 end
 
-local orbBtn = makeBtn("Orb: OFF", 104, Color3.fromRGB(45, 45, 52), 1)
-local minBtn = makeBtn("–", 28, Color3.fromRGB(45, 45, 52), 2)
+local orbBtn = makeBtn("Orb: OFF", 82, Color3.fromRGB(45, 45, 52), 1)
+local attackBtn = makeBtn("Atk(E): OFF", 92, Color3.fromRGB(45, 45, 52), 2)
+local evoBtn = makeBtn("Evo: OFF", 104, Color3.fromRGB(45, 45, 52), 3)
+local minBtn = makeBtn("–", 28, Color3.fromRGB(45, 45, 52), 4)
 minBtn.TextSize = 15
-local closeBtn = makeBtn("X", 28, Color3.fromRGB(190, 50, 50), 3)
+local closeBtn = makeBtn("X", 28, Color3.fromRGB(190, 50, 50), 5)
 
+local function paintToggle(btn, state, onLabel, offLabel)
+	if state then
+		btn.Text = onLabel
+		btn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	else
+		btn.Text = offLabel
+		btn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+		btn.TextColor3 = Color3.fromRGB(230, 230, 235)
+	end
+end
+
+local function refreshMinColor()
+	if not isMinimized then return end
+	local anyOn = orbEnabled or attackEnabled or evoLoopEnabled
+	minBtn.BackgroundColor3 = anyOn and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(45, 45, 52)
+end
+
+-- ลากหน้าต่าง
 local dragging, dragInput, dragStart, startPos
 local function hookDrag(obj)
 	obj.InputBegan:Connect(function(input)
@@ -89,40 +125,7 @@ UserInputService.InputChanged:Connect(function(input)
 	end
 end)
 
-local function refreshMinColor()
-	if not isMinimized then return end
-	minBtn.BackgroundColor3 = magnetEnabled and Color3.fromRGB(46, 160, 67) or Color3.fromRGB(45, 45, 52)
-end
-
-orbBtn.MouseButton1Click:Connect(function()
-	magnetEnabled = not magnetEnabled
-	if magnetEnabled then
-		orbBtn.Text = "Orb: ON"
-		orbBtn.BackgroundColor3 = Color3.fromRGB(46, 160, 67)
-		orbBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	else
-		orbBtn.Text = "Orb: OFF"
-		orbBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-		orbBtn.TextColor3 = Color3.fromRGB(230, 230, 235)
-	end
-	refreshMinColor()
-end)
-
-minBtn.MouseButton1Click:Connect(function()
-	isMinimized = not isMinimized
-	orbBtn.Visible = not isMinimized
-	closeBtn.Visible = not isMinimized
-	if isMinimized then
-		mainFrame.Size = UDim2.new(0, 42, 0, 42)
-		minBtn.Text = "+"
-		refreshMinColor()
-	else
-		mainFrame.Size = UDim2.new(0, 184, 0, 42)
-		minBtn.Text = "–"
-		minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
-	end
-end)
-
+-- 1. Orb Magnet Loop
 local function getTargetPart(item)
 	if item:IsA("BasePart") then
 		return item
@@ -135,7 +138,7 @@ end
 local accum = 0
 local heartbeatConn
 heartbeatConn = RunService.Heartbeat:Connect(function(dt)
-	if not magnetEnabled then return end
+	if not orbEnabled then return end
 	accum += dt
 	if accum < 0.1 then return end
 	accum = 0
@@ -163,8 +166,104 @@ heartbeatConn = RunService.Heartbeat:Connect(function(dt)
 	end
 end)
 
+-- 2. Attack (กด E) Loop
+local function tapKeyE()
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(0.08)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+	end)
+end
+
+local function attackLoop()
+	if attackBusy then return end
+	attackBusy = true
+	while attackEnabled and screenGui.Parent do
+		tapKeyE()
+		task.wait(attackCooldown)
+	end
+	attackBusy = false
+end
+
+-- 3. Loop Check Evo (ยิง Evolve แบบเช็กเงื่อนไขก่อนกันยิงเสียเปล่า)
+local function canTryEvolve()
+	local char = player.Character
+	if not char then return false end
+	if char:GetAttribute("CanEvolve") == false then
+		return false
+	end
+	return true
+end
+
+local function getReliableRemote()
+	local net = ReplicatedStorage:FindFirstChild("LizardNet")
+	return net and net:FindFirstChild("LIZARD_RELIABLE") or nil
+end
+
+local function evoCheckLoop()
+	if evoBusy then return end
+	evoBusy = true
+	while evoLoopEnabled and screenGui.Parent do
+		if canTryEvolve() then
+			local reliable = getReliableRemote()
+			if reliable then
+				pcall(function()
+					reliable:FireServer(buffer.fromstring(evoPayload), {})
+				end)
+			end
+		end
+		task.wait(evoCheckInterval)
+	end
+	evoBusy = false
+end
+
+-- Events ปุ่ม
+orbBtn.MouseButton1Click:Connect(function()
+	orbEnabled = not orbEnabled
+	paintToggle(orbBtn, orbEnabled, "Orb: ON", "Orb: OFF")
+	refreshMinColor()
+end)
+
+attackBtn.MouseButton1Click:Connect(function()
+	attackEnabled = not attackEnabled
+	paintToggle(attackBtn, attackEnabled, "Atk(E): ON", "Atk(E): OFF")
+	if attackEnabled then
+		task.spawn(attackLoop)
+	end
+	refreshMinColor()
+end)
+
+evoBtn.MouseButton1Click:Connect(function()
+	evoLoopEnabled = not evoLoopEnabled
+	paintToggle(evoBtn, evoLoopEnabled, "Evo: ON", "Evo: OFF")
+	if evoLoopEnabled then
+		task.spawn(evoCheckLoop)
+	end
+	refreshMinColor()
+end)
+
+minBtn.MouseButton1Click:Connect(function()
+	isMinimized = not isMinimized
+	orbBtn.Visible = not isMinimized
+	attackBtn.Visible = not isMinimized
+	evoBtn.Visible = not isMinimized
+	closeBtn.Visible = not isMinimized
+
+	if isMinimized then
+		mainFrame.Size = UDim2.new(0, 42, 0, 42)
+		minBtn.Text = "+"
+		refreshMinColor()
+	else
+		mainFrame.Size = UDim2.new(0, expandedWidth, 0, 42)
+		minBtn.Text = "–"
+		minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+	end
+end)
+
 closeBtn.MouseButton1Click:Connect(function()
-	magnetEnabled = false
+	orbEnabled = false
+	attackEnabled = false
+	evoLoopEnabled = false
 	if heartbeatConn then
 		heartbeatConn:Disconnect()
 		heartbeatConn = nil
